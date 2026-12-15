@@ -65,7 +65,7 @@ jobs:
         env:
           OBS_DISABLE_WORKERS: "1"
         run: coverage xml -o coverage.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.python-version == '3.12'
         with:
           name: coverage-xml

@@ -1,10 +1,18 @@
-# CI：静态检查 + 全量测试（SQLite 内存库，无需外部服务）
+# CI：静态检查 + 多 Python 版本测试 + 覆盖率门禁 + 容器镜像构建验证
 name: ci
 
 on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -14,23 +22,66 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff
-      - run: ruff check .
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m ruff check .
 
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements-dev.txt
       - name: Django system check
         run: python manage.py check
       - name: Migration completeness
         run: python manage.py makemigrations --check --dry-run
-      - name: Tests
-        run: python manage.py test --verbosity 2
+      - name: Production deploy check
+        env:
+          DJANGO_DEBUG: "0"
+          DJANGO_ALLOWED_HOSTS: example.com
+          DJANGO_ALLOW_ALL_HOSTS: "0"
+          DJANGO_SECRET_KEY: ci-only-secret-key-not-for-production-0123456789abcdef
+          OBS_INGEST_TOKEN: ci-only-ingest-token-not-for-production-0123456789
+          OBS_DATA_DIR: /tmp/beacon-ci
+        run: |
+          mkdir -p /tmp/beacon-ci
+          python manage.py check --deploy --fail-level ERROR
+      - name: Tests + coverage gate
         env:
           OBS_DISABLE_WORKERS: "1"
+        run: |
+          coverage run manage.py test --verbosity 2
+          coverage report
+      - name: Coverage XML
+        if: matrix.python-version == '3.12'
+        env:
+          OBS_DISABLE_WORKERS: "1"
+        run: coverage xml -o coverage.xml
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: error
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: beacon-tower:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

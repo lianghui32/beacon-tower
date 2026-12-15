@@ -1,0 +1,60 @@
+name: 🐛 Bug 报告
+description: 报告可复现的功能异常、性能问题或界面错误
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索已有 Issue，并**不要**粘贴接入令牌、密码、Cookie、生产 IP 等敏感信息。
+        安全问题请按 [SECURITY.md](../SECURITY.md) 私下报告，不要公开开 Issue。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 发生了什么？期望行为是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 访问 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Commit
+      placeholder: 例如 main @ e7d5f0c
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: 运行方式
+      options:
+        - 本地 bash start.sh / runserver
+        - Docker Compose
+        - systemd + gunicorn + PostgreSQL
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志 / 截图
+      description: 已脱敏的错误堆栈、浏览器控制台或截图
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 自检
+      options:
+        - label: 已搜索重复 Issue
+          required: true
+        - label: 内容中不含真实密钥 / 令牌 / 密码
+          required: true

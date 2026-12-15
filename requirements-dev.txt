@@ -1,0 +1,4 @@
+# 开发 / CI 依赖（运行时不安装）
+-r requirements.txt
+coverage>=7.6       # 测试覆盖率统计（.coveragerc 中 fail_under 为 CI 门禁）
+ruff>=0.6           # 静态检查（ruff.toml）

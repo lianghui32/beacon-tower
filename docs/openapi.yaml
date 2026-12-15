@@ -1,0 +1,322 @@
+openapi: 3.0.3
+info:
+  title: Beacon Tower Ingest & Operations API
+  version: 1.0.0
+  description: |
+    烽火台 Beacon Tower 上报与运维端点契约。
+    - 上报端点支持登录会话或接入令牌：`X-OBS-Token`、`Authorization: Bearer`（`?token=` 仅兼容旧 Agent）。
+    - 令牌只放行写上报端点与 `/metrics`，读类 API 需要登录会话。
+    - 默认按客户端 IP 限速 120 次/分钟，超限 429；请求体默认上限 2.5MB，超限 413。
+    页面同源 AJAX 查询接口与完整文档见 docs/API.md。
+  license:
+    name: MIT
+    url: https://github.com/lianghui32/beacon-tower/blob/main/LICENSE
+servers:
+  - url: http://127.0.0.1:8014
+    description: 本地开发 / 演示
+tags:
+  - name: ops
+    description: 探针与指标
+  - name: ingest
+    description: 数据上报
+paths:
+  /api/health/:
+    get:
+      tags: [ops]
+      summary: 存活探针（公开）
+      responses:
+        "200":
+          description: 进程存活
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, example: true }
+                  service: { type: string, example: beacon-tower }
+                  time: { type: string, example: "2026-12-16 10:00:00" }
+  /api/ready/:
+    get:
+      tags: [ops]
+      summary: 就绪探针（公开，检查数据库）
+      responses:
+        "200":
+          description: 依赖就绪
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ready" }
+        "503":
+          description: 数据库不可用
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ready" }
+  /metrics:
+    get:
+      tags: [ops]
+      summary: Prometheus 文本指标
+      security:
+        - TokenHeader: []
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain:
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/ingest/metrics/:
+    post:
+      tags: [ingest]
+      summary: 上报自定义指标（单条或数组，最多 200 条）
+      security:
+        - TokenHeader: []
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/MetricPoint"
+                - type: array
+                  maxItems: 200
+                  items: { $ref: "#/components/schemas/MetricPoint" }
+      responses:
+        "200":
+          description: 已受理
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Accepted" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/ingest/host/:
+    post:
+      tags: [ingest]
+      summary: 上报远程主机指标（单条）
+      security:
+        - TokenHeader: []
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostMetric" }
+      responses:
+        "200":
+          description: 已入库
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  id: { type: integer }
+                  hostname: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /logs/api/ingest/:
+    post:
+      tags: [ingest]
+      summary: 上报日志（单条或数组，最多 500 条）
+      security:
+        - TokenHeader: []
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - in: header
+          name: traceparent
+          required: false
+          schema: { type: string }
+          description: W3C Trace Context，合法时覆盖本批日志的 trace_id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/LogEntry"
+                - type: array
+                  maxItems: 500
+                  items: { $ref: "#/components/schemas/LogEntry" }
+      responses:
+        "200":
+          description: 已受理
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Accepted" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /rum/beacon/:
+    post:
+      tags: [ingest]
+      summary: 前端 RUM 批量上报（最多 200 条）
+      security:
+        - TokenHeader: []
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/RumEvent"
+                - type: array
+                  maxItems: 200
+                  items: { $ref: "#/components/schemas/RumEvent" }
+      responses:
+        "200":
+          description: 已受理
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Accepted" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+components:
+  securitySchemes:
+    TokenHeader:
+      type: apiKey
+      in: header
+      name: X-OBS-Token
+    BearerAuth:
+      type: http
+      scheme: bearer
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: sessionid
+  responses:
+    BadRequest:
+      description: 请求格式或字段非法
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: 未认证或令牌无效
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: 请求体超过上限
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: 超出速率限制
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Ready:
+      type: object
+      properties:
+        ok: { type: boolean }
+        service: { type: string, example: beacon-tower }
+        checks:
+          type: object
+          properties:
+            database: { type: string, enum: [ok, error] }
+        time: { type: string }
+    Accepted:
+      type: object
+      properties:
+        ok: { type: boolean, example: true }
+        accepted: { type: integer, example: 1 }
+    Error:
+      type: object
+      properties:
+        ok: { type: boolean, example: false }
+        error: { type: string }
+    MetricPoint:
+      type: object
+      required: [name, value]
+      properties:
+        name: { type: string, maxLength: 64, example: order_queue_length }
+        value: { type: number, example: 37 }
+        labels: { type: object, additionalProperties: true }
+    HostMetric:
+      type: object
+      required: [hostname]
+      properties:
+        hostname: { type: string, example: web-1 }
+        cpu_percent: { type: number, minimum: 0, maximum: 100 }
+        cpu_cores: { type: integer, minimum: 0 }
+        load_avg: { type: number, minimum: 0 }
+        mem_percent: { type: number, minimum: 0, maximum: 100 }
+        mem_used_mb: { type: number, minimum: 0 }
+        mem_total_mb: { type: number, minimum: 0 }
+        disk_percent: { type: number, minimum: 0, maximum: 100 }
+        disk_used_gb: { type: number, minimum: 0 }
+        disk_total_gb: { type: number, minimum: 0 }
+        net_sent_kbps: { type: number, minimum: 0 }
+        net_recv_kbps: { type: number, minimum: 0 }
+        proc_count: { type: integer, minimum: 0 }
+        tcp_conns: { type: integer, minimum: 0 }
+    LogEntry:
+      type: object
+      required: [message]
+      properties:
+        level: { type: string, enum: [DEBUG, INFO, WARNING, ERROR, CRITICAL] }
+        source: { type: string, maxLength: 16 }
+        logger: { type: string, maxLength: 120 }
+        message: { type: string, maxLength: 4000 }
+        trace_id: { type: string, pattern: "^[0-9a-f]{1,32}$" }
+        extra: { type: object, additionalProperties: true }
+    RumEvent:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [pv, perf, api, error, resource, custom] }
+        app: { type: string }
+        page_url: { type: string }
+        referrer: { type: string }
+        session_id: { type: string }
+        device: { type: string }
+        screen: { type: string }
+        event_name: { type: string }
+        payload: { type: string }
+        err_message: { type: string }
+        err_stack: { type: string }
+        api_url: { type: string }
+        api_method: { type: string }
+        api_status: { type: integer }
+        api_duration_ms: { type: number }
+        api_ok: { type: boolean }
+        ttfb_ms: { type: number }
+        dom_ready_ms: { type: number }
+        load_ms: { type: number }
+        fp_ms: { type: number }
+        fcp_ms: { type: number }
+        lcp_ms: { type: number }
+        r_type: { type: string }
+        r_url: { type: string }
+        r_duration_ms: { type: number }
+        r_size_kb: { type: number }

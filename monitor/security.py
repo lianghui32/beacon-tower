@@ -23,13 +23,16 @@ from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
 from django.http import JsonResponse
 
+from .requestmeta import client_ip
+
 # 无需登录即可访问的路径前缀
 PUBLIC_PATHS = (
     '/accounts/login/',
     '/static/',
     '/favicon.ico',
     '/admin/login/',
-    '/api/health/',      # 健康检查探活端点（仅返回 ok + 时间，无敏感信息）
+    '/api/health/',      # 存活探针（不查库，仅返回 ok + 时间，无敏感信息）
+    '/api/ready/',       # 就绪探针（检查数据库连通性，供负载均衡摘除故障实例）
 )
 
 # API / 上报类路径：未认证时直接返回 401（而不是 302 跳登录页）
@@ -96,21 +99,44 @@ def _demo_403(request):
     return render(request, 'demo_403.html', status=403)
 
 
+def _expected_tokens():
+    """当前有效接入令牌列表：支持双令牌平滑轮换（当前 + 上一个）"""
+    obs = settings.OBSERVABILITY
+    tokens = []
+    for key in ('INGEST_TOKEN', 'INGEST_TOKEN_PREVIOUS'):
+        value = obs.get(key) or ''
+        if value:
+            tokens.append(value)
+    return tokens
+
+
 def _token_ok(request):
-    """校验请求携带的接入令牌（常量时间比较，防时序侧信道）"""
-    expected = settings.OBSERVABILITY.get('INGEST_TOKEN') or ''
+    """校验请求携带的接入令牌（常量时间比较，防时序侧信道）。
+
+    同时接受当前令牌与上一个令牌（OBS_INGEST_TOKEN_PREVIOUS），
+    轮换期间先滚动更新 Agent、全部完成后再撤下旧令牌，无需停机。
+    """
+    expected = _expected_tokens()
     if not expected:
         return False
+    candidates = []
     auth = request.META.get('HTTP_AUTHORIZATION', '')
-    if auth.startswith('Bearer ') and secrets.compare_digest(
-            auth[len('Bearer '):].strip(), expected):
-        return True
-    if secrets.compare_digest(request.headers.get('X-OBS-Token', ''), expected):
-        return True
+    if auth.startswith('Bearer '):
+        candidates.append(auth[len('Bearer '):].strip())
+    candidates.append(request.headers.get('X-OBS-Token', ''))
     # 兼容旧文档/旧 Agent 的 ?token= 传递方式（推荐改用请求头，避免泄露到日志）
-    if secrets.compare_digest(request.GET.get('token', ''), expected):
-        return True
-    return False
+    candidates.append(request.GET.get('token', ''))
+    matched = False
+    # 统一按 UTF-8 字节比较：secrets.compare_digest 对非 ASCII str 会抛 TypeError，
+    # 必须让任意垃圾令牌（包括中文/emoji）都稳定返回 False 而不是 500。
+    encoded_expected = [exp.encode('utf-8') for exp in expected if isinstance(exp, str)]
+    encoded_candidates = [cand.encode('utf-8') for cand in candidates if isinstance(cand, str)]
+    # 遍历全部组合而非短路，尽量保持比较耗时不随匹配位置变化
+    for exp in encoded_expected:
+        for cand in encoded_candidates:
+            if secrets.compare_digest(cand, exp):
+                matched = True
+    return matched
 
 
 def _path_is_api(path):
@@ -158,10 +184,10 @@ def require_ingest(view):
 # ---------------- 轻量速率限制（防令牌/账号被用来灌爆采集库） ----------------
 
 def rate_limit(prefix, rate, per=60):
-    """按客户端 IP 的固定窗口限速装饰器（进程内 cache 实现）。
+    """按客户端 IP 的固定窗口限速装饰器（缓存后端可切换 Redis）。
 
-    rate 次 / per 秒，超限返回 429。LocMemCache 为进程级，
-    多进程部署时各进程独立计数（演示场景足够；生产可用 Redis cache）。
+    rate 次 / per 秒，超限返回 429。默认 LocMemCache 为进程级、多进程各自计数；
+    生产多 worker / 多副本部署应设 OBS_CACHE_URL=redis://... 让计数跨进程共享。
     OBS_RATE_LIMIT_SCALE 可整体放宽倍率（容量压测用，默认 1 不放宽）。
     """
     import os
@@ -174,7 +200,8 @@ def rate_limit(prefix, rate, per=60):
     def decorator(view):
         @wraps(view)
         def wrapped(request, *args, **kwargs):
-            ip = (request.META.get('REMOTE_ADDR') or 'unknown')[:40]
+            # 与审计/登录锁定/APM 共用同一客户端 IP 口径（可信反代后取 XFF）
+            ip = client_ip(request, max_len=40) or 'unknown'
             key = f'obs-rl:{prefix}:{ip}'
             now = int(time.time())
             window = now // per

@@ -2,6 +2,11 @@
 # 构建镜像不含密钥：SECRET_KEY / 接入令牌 / 数据库连接全部运行时注入
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.title="Beacon Tower" \
+      org.opencontainers.image.description="Self-hosted full-stack observability platform (APM/RUM/logs/alerts/analytics)" \
+      org.opencontainers.image.source="https://github.com/lianghui32/beacon-tower" \
+      org.opencontainers.image.license="MIT"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
@@ -26,5 +31,6 @@ ENV DJANGO_DEBUG=0 \
 EXPOSE 8014
 
 # gunicorn：2 worker × 4 线程；本容器仅处理请求（OBS_DISABLE_WORKERS 由 compose 注入），
-# 采集/告警/拨测/巡检线程由单副本 worker 服务（python manage.py obs_workers）承担
-CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8014 --workers 2 --threads 4 --timeout 60 --access-logfile -"]
+# 采集/告警/拨测/巡检线程由独立 worker 服务（python manage.py obs_workers）承担。
+# 末尾用 exec 让 gunicorn 成为 PID 1：SIGTERM 能直达 gunicorn，优雅停机时缓冲区正常排空。
+CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && exec gunicorn config.wsgi:application --bind 0.0.0.0:8014 --workers 2 --threads 4 --timeout 60 --graceful-timeout 30 --access-logfile -"]

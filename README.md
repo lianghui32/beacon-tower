@@ -1,14 +1,20 @@
-# 烽火台 Beacon Tower · 全栈可观测运维监控平台
+﻿# 烽火台 Beacon Tower · 全栈可观测运维监控平台
 
-**GitHub 仓库**：<https://github.com/lianghui32/beacon-tower>
+**GitHub 仓库**：<https://github.com/lianghui32/beacon-tower> · **English README**：[README.en.md](README.en.md)
 **在线演示**：<https://beacon.lianghui.vip>（只读演示账号与密码直接显示在登录页；数据为演示种子 + 真实自采集）
 
 [![CI](https://github.com/lianghui32/beacon-tower/actions/workflows/ci.yml/badge.svg)](https://github.com/lianghui32/beacon-tower/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Django](https://img.shields.io/badge/Django-5.2-44B78B?logo=django&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-125%20passing-2EA043)
+![Tests](https://img.shields.io/badge/tests-141%20passing-2EA043)
+![Coverage](https://img.shields.io/badge/coverage-%E2%89%A565%25-2EA043)
 ![Docker](https://img.shields.io/badge/deploy-Docker%20Compose-2496ED?logo=docker&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> **文档导航**：[架构设计](docs/ARCHITECTURE.md) · [API 参考](docs/API.md) ·
+> [OpenAPI 契约](docs/openapi.yaml) · [运维手册](docs/OPERATIONS.md) ·
+> [安全白皮书](SECURITY.md) · [性能基准](docs/BENCHMARK.md) ·
+> [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [English](README.en.md)
 
 > 烽火台是中国古代最早的"监控告警系统"——瞭望采集、狼烟告警、勤王响应。
 > 本项目以同样的闭环，做一个**自包含**的 Django 全栈可观测平台（对标腾讯云可观测平台的模块形态）：
@@ -98,8 +104,8 @@
 | Web 框架 | Django 5.2 | 核心框架 |
 | 数据库 | SQLite（演示零配置）/ PostgreSQL（生产） | `OBS_DATABASE_URL` 一键切换；线上实例是宿主 PostgreSQL 18 |
 | 应用服务器 | runserver（开发）/ gunicorn（生产） | Docker Compose 编排，或无 Docker 的 systemd 托管（线上实例用的就是这个） |
-| 测试 | Django TestCase × 125 | 算法/脱敏/限速/告警引擎/鉴权/追踪/缓冲/租约/删除边界全覆盖，CI 自动执行 |
-| CI | GitHub Actions | ruff 静态检查 + 系统检查 + migration 完整性 + 全量测试 |
+| 测试 | Django TestCase × 141 | 算法/脱敏/限速/告警引擎/鉴权/追踪/缓冲/租约/删除边界/IP 口径/探针/轮换全覆盖，CI 自动执行 |
+| CI | GitHub Actions | ruff 静态检查 + 系统检查 + migration 完整性 + 部署安全检查 + Python 3.10/3.12 测试 + 覆盖率门禁（≥65%）+ Docker 构建 + CodeQL |
 | 主机采集 | psutil | 唯一推荐依赖；未安装自动降级为模拟指标 |
 | 图表 | ECharts 5 | **本地自托管**（static/echarts.min.js），无 CDN 依赖 |
 | 前端 SDK | 自研 rum.js | 纯原生 JS，零依赖，sendBeacon 批量上报 |
@@ -152,7 +158,7 @@ python manage.py runserver 8014
 
 | 变量 | 说明 |
 |---|---|
-| `DJANGO_DEBUG=0` | 关闭调试页（默认 `1` 便于演示），并自动启用安全响应头 |
+| `DJANGO_DEBUG=0` | 关闭调试页（默认 `1` 便于演示）；安全响应头始终开启，生产可叠加 HSTS/Secure Cookie |
 | `DJANGO_ALLOWED_HOSTS` | 逗号分隔的合法 Host，如 `obs.example.com,10.0.0.5` |
 | `DJANGO_ALLOW_ALL_HOSTS=0` | 关闭默认的 `*` 兜底（演示用） |
 | `OBS_DATABASE_URL` | `postgres://user:pass@host:5432/db` 切到 PostgreSQL；不设则用 SQLite（WAL） |
@@ -164,6 +170,11 @@ python manage.py runserver 8014
 | `OBS_WORKERS_ENABLED` | 强制指定/排除某进程参与后台任务（`1`/`0`）；不设时由租约选主决定谁干活 |
 | `OBS_LEASE_TTL_SEC` | 后台任务租约时长（默认 60）：持有者宕机后其它副本最长等这么久接管 |
 | `OBS_TRUST_XFORWARDED_FOR=1` | 仅在可信反向代理后开启，否则客户端可伪造 IP 污染统计与审计 |
+| `OBS_TRUSTED_PROXY_HOPS` | 可信代理层数（默认 1）：XFF 从右往左取第 N 跳，避免客户端预填的左侧值生效 |
+| `OBS_TRUST_PROXY_SSL=1` | 可信 HTTPS 反代后开启，让 `request.is_secure()` 识别 `X-Forwarded-Proto` |
+| `OBS_INGEST_TOKEN_PREVIOUS` | 令牌零停机轮换：旧令牌在宽限期内继续有效，Agent 全部升级后撤下 |
+| `OBS_CACHE_URL` | `redis://[:password@]host:6379/0`，多进程/多副本共享限速与登录锁定计数（默认进程内缓存） |
+| `OBS_LOG_FORMAT` / `OBS_LOG_LEVEL` | `text`（默认，带 `[trace=...]`）或 `json`（单行 JSON，供 ELK/Loki 采集）；日志级别 |
 | `DJANGO_SECURE_COOKIES=1` + `DJANGO_CSRF_TRUSTED_ORIGINS` | HTTPS 部署两项都要开：Cookie 只走加密通道、CSRF 信任源显式列白名单 |
 | `OBS_SHOW_DEMO_ACCOUNT=1` | 登录页公开展示只读演示账号密码（默认跟随 `DEBUG`，对外演示才开） |
 | `OBS_HEAL_CMD_ALLOWLIST` | 自愈 command 白名单（可执行文件绝对路径，Windows 分号/Unix 冒号分隔），**不配置则 command 类型禁用** |
@@ -327,10 +338,14 @@ scrape_configs:
 ## 十二、项目结构
 
 ```
-14_Django性能监控与优化平台/
+beacon-tower/
 ├── manage.py
-├── requirements.txt
-├── config/                     # settings / urls（含旧路径兼容重定向）
+├── requirements.txt            # 运行依赖；requirements-prod.txt（gunicorn/PG/Redis）；requirements-dev.txt（ruff/coverage）
+├── CONTRIBUTING.md / CODE_OF_CONDUCT.md / CHANGELOG.md / SECURITY.md / LICENSE
+├── Dockerfile / docker-compose.yml / Makefile / start.sh
+├── .github/                    # CI（lint/test矩阵/覆盖率/Docker 构建）、CodeQL、Dependabot、Issue/PR 模板
+├── docs/                       # ARCHITECTURE / API / OPERATIONS / openapi.yaml / BENCHMARK / 截图
+├── config/                     # settings / urls（含旧路径兼容重定向、SQLite PRAGMA）
 ├── static/
 │   ├── echarts.min.js          # 本地自托管，无 CDN 依赖
 │   ├── rum.js                  # 自研前端监控 SDK（零依赖）
@@ -342,16 +357,19 @@ scrape_configs:
 │   ├── tracing.py              #   W3C Trace Context（traceparent 校验与 contextvars 绑定）
 │   ├── buffer.py               #   请求指标批量缓冲（采集与写库解耦 + 丢弃计数）
 │   ├── leadership.py           #   后台任务租约选主（CAS 抢约 + LeaseLoop 骨架）
-│   ├── security.py             #   整站门禁 / 令牌作用域 / 限速 / SQL 脱敏
+│   ├── security.py             #   整站门禁 / 令牌作用域（含轮换）/ 限速 / SQL 脱敏
+│   ├── requestmeta.py          #   统一客户端 IP 解析（可信代理 + XFF 跳数）
+│   ├── logging_ext.py          #   结构化 JSON 日志格式化器（OBS_LOG_FORMAT=json）
 │   ├── registry.py             #   ★ 指标注册表（全平台统一取数入口）
 │   ├── services.py             #   总览/APM/数据库聚合 + 压测
 │   ├── metrics.py              #   Prometheus 文本输出（含采集管道与租约自观测）
 │   ├── diagnoser.py            #   AST 静态诊断引擎（核心创新保留）
 │   ├── workers.py              #   后台线程启动器（幂等）
-│   ├── tests.py                #   链路/门禁/缓冲/租约回归（43 例）
+│   ├── tests.py                #   链路/门禁/缓冲/租约/探针/轮换/IP 口径回归（59 例）
 │   └── management/commands/
 │       ├── init_data.py        #   全观测域演示数据种子
 │       ├── obs_workers.py      #   worker 角色（副本数不限，内部选主）
+│       ├── obs_doctor.py       #   部署前自检（--json / --strict，发布门禁）
 │       └── run_benchmark.py    #   压测命令
 ├── hosts/                      # 主机监控（psutil 采集线程 + 页面 + 远程上报）
 ├── rum/                        # 前端性能监控（beacon + 6 个分析页）
@@ -382,11 +400,13 @@ scrape_configs:
 6. **问题版/优化版同框对比**（继承自前身项目）：同一论坛页面的两种实现，页面底部实时显示 SQL 次数与耗时，配合压测输出量化对比。
 7. **运维闭环延伸到"机器本身"**：巡检给出健康评分与容量耗尽预测，自愈执行白名单处置，清理加速中心做磁盘分析/垃圾清理/内存整理——监控不止于"看"，还能"治"。
 8. **安全工程贯穿全程**：四类对手威胁模型 + 三轮红队审查闭环（每轮发现→修复→回归实测），安全白皮书（SECURITY.md）记录全部防护设计与验证方法，可复现、可审计。
-9. **工程化成熟度**：125 个测试用例 + GitHub Actions CI（lint/检查/migration 完整性/测试）、
+9. **工程化成熟度**：141 个测试用例 + 覆盖率门禁（≥65%）+ GitHub Actions CI（ruff/系统检查/migration 完整性/
+   部署安全检查/Python 3.10 & 3.12 矩阵测试/Docker 构建/CodeQL）、
    Docker Compose 三角色生产编排（web/worker/db 分离）、后台任务租约选主（多副本只跑一份，持有者宕机自动接管）、
    采集写路径与请求路径解耦（批量缓冲 + 丢弃计数自观测 + 退出排空）、
    W3C Trace Context 跨服务链路语义、告警 for-duration/恢复迟滞/静默等生产语义、
-   有真实压测数据的性能基准报告。
+   就绪/存活探针分离、令牌零停机轮换、`obs_doctor` 部署自检、结构化 JSON 日志、可选 Redis 共享限速、
+   有真实压测数据的性能基准报告，以及完整的架构/API/运维/OpenAPI/贡献指南文档。
 
 ## 十四、安全设计（自研防护清单）
 
@@ -394,18 +414,25 @@ scrape_configs:
 > 已知权衡）见 **[SECURITY.md](SECURITY.md)**，以下为速览。
 
 - **整站登录门禁**：未登录访问任何页面一律跳转登录页；API 路径返回 401 JSON；
-  `/api/health/` 为唯一公开探活端点（仅返回 ok + 时间）；
-- **接入令牌最小作用域**：令牌只放行**写数据的上报端点**（`/api/ingest/`、
+  公开探活端点仅 `/api/health/`（存活，不查库）与 `/api/ready/`（就绪，检查数据库连接，
+  故障返回 503 且不泄露异常细节）；
+- **接入令牌最小作用域与轮换**：令牌只放行**写数据的上报端点**（`/api/ingest/`、
   `/logs/api/ingest/`、`/rum/beacon/`）与 `/metrics`，**读类数据 API（日志检索/导出、
   APM 查询、主机序列）与所有页面一律只认登录会话**；比较使用
   `secrets.compare_digest`（防时序侧信道）；推荐一律用请求头传递，
   `?token=` 查询串仅为兼容旧 Agent 保留（会进访问日志，不推荐）；
+  `OBS_INGEST_TOKEN_PREVIOUS` 支持新旧令牌并行平滑轮换；
 - **上报 API 输入防御**：数值字段校验 NaN/Infinity/超界（防 SQLite 溢出 500）、
   日志级别白名单、单批条数上限、payload 大小限制（413）；
+- **统一客户端 IP 口径**：APM 采集、审计、接口限速、登录防爆破共用
+  `monitor/requestmeta.py`；默认只信 `REMOTE_ADDR`，仅在可信反代后设
+  `OBS_TRUST_XFORWARDED_FOR=1`，并按 `OBS_TRUSTED_PROXY_HOPS`（默认 1）
+  从 XFF 右往左取可信跳，避免客户端伪造左侧值与反代后限速/审计失真；
 - **速率限制**：上报端点按客户端 IP 限速（120 次/分钟，超限 429），
   手动采样 20 次/分钟；登录按"用户名 10 次 + IP 30 次 / 10 分钟"计数——
   IP 超限直接 429（攻击者自锁），用户名超限后**错密码 429、正确密码始终放行**
   （防止攻击者拿用户名把受害者锁在门外），成功登录自动清零；
+  多进程/多副本部署可设 `OBS_CACHE_URL` 接 Redis 共享计数（也可用于多副本限速一致性）；
 - **清理加速安全边界**：仅 staff 可用；遍历与清理**剪枝符号链接与 Windows
   Junction**（防挂载点把删除引出白名单根）；清理/VACUUM/内存整理进程级互斥
   （防重复 VACUUM 持写锁阻塞在线请求）；磁盘扫描 25s 时限 + 6 次/分钟限速；
@@ -429,8 +456,8 @@ scrape_configs:
   演练端点为 POST-only + 15 秒节流；
 - **SQL 慢查询脱敏**：落库前对 password/passwd/pwd/secret/token/credential/api_key/auth
   等关键词的字面量（含 `_hash`/`_key` 后缀与 LIKE/IN 形式）做掩码；
-- **审计可信**：审计 IP 默认取 REMOTE_ADDR（XFF 仅在可信反代开关后使用），
-  审计写入失败记录日志而非静默；
+- **审计可信**：审计 IP 与采集/限速/登录锁定共用统一解析（默认 `REMOTE_ADDR`，
+  XFF 仅在可信反代开关后按跳数解析），审计写入失败记录日志而非静默；
 - **CSV 导出防公式注入**：`= - + @` 开头的单元格加前缀阻断（日志导出 / APM 导出）；
 - **演示账号**：只读组 + 写保护 + 敏感页拦截；`create_demo_account` 拒绝重置
   管理员账号（防止降权劫持）。
@@ -475,9 +502,16 @@ docker compose up -d --scale worker=3     # 可选：后台任务也要高可用
 - 对外演示想让访客在登录页直接看到只读演示账号，设 `OBS_SHOW_DEMO_ACCOUNT=1`
   （默认跟随 `DEBUG`，生产不主动外泄）；凭据文件写在 `OBS_DATA_DIR` 指向的目录；
 - 反向代理场景还需在 `.env` 里显式打开 `OBS_TRUST_XFORWARDED_FOR=1`（否则客户端 IP
-  一律取连接地址，地域统计失真）与 `DJANGO_SECURE_COOKIES=1` + `DJANGO_CSRF_TRUSTED_ORIGINS`
-  （HTTPS 下 Cookie 只走加密通道并开 HSTS）；两者默认关闭，纯本机 http 演示不要开；
-- 健康检查：web 容器对 `/api/health/` 探活，db 用 `pg_isready`；
+  一律取连接地址，地域统计失真；多层代理按实际设置 `OBS_TRUSTED_PROXY_HOPS`）、
+  `DJANGO_SECURE_COOKIES=1` + `DJANGO_CSRF_TRUSTED_ORIGINS`
+  （HTTPS 下 Cookie 只走加密通道并开 HSTS），并按需开 `OBS_TRUST_PROXY_SSL=1`；
+  这些默认关闭，纯本机 http 演示不要开；
+- 多 web 副本共享限速/登录锁定计数：在 `.env` 设 `OBS_CACHE_URL=redis://redis:6379/0`
+  （要求网络可达 Redis；不设时为进程内缓存，会按副本数放大限额）；
+- 令牌平滑轮换：新令牌填 `OBS_INGEST_TOKEN`、旧令牌填 `OBS_INGEST_TOKEN_PREVIOUS`，
+  滚动重启后更新所有 Agent，最后撤下旧令牌（详见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）；
+- 健康检查：web 容器对 `/api/ready/`（数据库连通性就绪探针）探活，db 用 `pg_isready`；
+  这些细节与故障排查见 [docs/OPERATIONS.md](docs/OPERATIONS.md)；
 - web 端口默认只绑宿主机 `127.0.0.1:8014`（反代在本机转发），公网不必直连应用端口；
   确需直连时设 `OBS_PUBLISH_ADDR=0.0.0.0`。
 
@@ -494,9 +528,10 @@ systemctl enable --now beacon.service beacon-worker.service
 ```
 
 要点：
-- **gunicorn 用单进程多线程**（`--workers 1 --threads 4`）而不是多进程：限速与登录锁定
-  目前是进程内 cache，开 N 个 worker 等于把限额放大 N 倍。要横向扩就先换 Redis cache，
-  而不是先加 worker；
+- **单进程默认、多进程先换共享缓存**：不设 `OBS_CACHE_URL` 时限速与登录锁定计数是进程内
+  cache，开 N 个 worker 等于把限额放大 N 倍，因此默认建议 `--workers 1 --threads 4`；
+  需要多 worker / 多机横向扩展时先配 `OBS_CACHE_URL=redis://...`（并安装
+  `requirements-prod.txt` 中的 redis 驱动），登录锁定与限速即可跨进程共享；
 - 后台任务仍由 `obs_workers` 单独一个进程承担，与 web 分离；多副本时租约选主照样生效；
 - 代码树归 root、服务用户只读时，`OBS_STATIC_ROOT` 与 `OBS_DATA_DIR` 必须指到可写目录
   （静态文件由 nginx 伺服，见上文）；
@@ -508,12 +543,20 @@ systemctl enable --now beacon.service beacon-worker.service
 ## 十六、测试与 CI
 
 ```bash
-python manage.py test          # 125 个用例，SQLite 内存库，无需外部服务
+python manage.py test          # 141 个用例，SQLite 内存库，无需外部服务
 python -m ruff check .         # 静态检查（ruff.toml）
+coverage run manage.py test && coverage report   # 覆盖率（.coveragerc 门禁 65%）
+python manage.py obs_doctor    # 部署前自检（--json / --strict）
 ```
+
+> 开发依赖见 `requirements-dev.txt`；本地快速命令可 `make test / lint / coverage / check / doctor`。
+> 贡献流程与设计原则见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 覆盖范围：
 - **算法库**：3σ 异常检测（含零方差基线边界）/ 线性预测 / 皮尔逊 / 日志模板聚类；
+- **平台加固**：统一客户端 IP 解析与代理跳数、限速/审计 IP 一致性、令牌平滑轮换、
+  存活/就绪探针（含数据库故障 503 且不泄露细节）、JSON 结构化日志、`obs_doctor` 自检、
+  超大上报请求体 413；
 - **告警引擎**：触发与去重、恢复、静默、for-duration 防抖（毛刺不触发、持续越限才触发、
   观察期重置）、恢复迟滞（阈值间抖动不反复）、重复事件合并自愈；
 - **安全边界**：令牌三种传递方式与坏令牌 401、读类 API 令牌越权拦截、
@@ -536,8 +579,11 @@ python -m ruff check .         # 静态检查（ruff.toml）
   SSRF 闸门（协议/URL 内凭据/169.254.169.254 等元数据地址/保留与组播/
   环回与私网开关/IPv6 段/DNS 解析结果复核/禁跟随 302）。
 
-GitHub Actions（`.github/workflows/ci.yml`）每次推送执行：
-ruff 检查 → `manage.py check` → migration 完整性（`makemigrations --check`）→ 全量测试。
+GitHub Actions（`.github/workflows/ci.yml`）每次推送 / PR 执行：
+ruff 检查 → `manage.py check` → migration 完整性（`makemigrations --check`）→
+部署安全检查（`check --deploy --fail-level ERROR`）→ Python 3.10 / 3.12 矩阵全量测试 +
+覆盖率门禁（≥65%，`.coveragerc`）→ Docker 生产镜像构建验证；另有 CodeQL 周期扫描、
+Dependabot 依赖更新与最小权限声明。测试覆盖与新增能力说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 十七、性能基准
 
@@ -564,7 +610,11 @@ ruff 检查 → `manage.py check` → migration 完整性（`makemigrations --ch
 - 告警通知为站内信 + 模拟 Webhook，邮件/企业微信/钉钉为真实发送（需在通知渠道页配置）。
 - 采集数据保留 7 天（后台线程分批清理）；审计日志保留 90 天；巡检报告保留 60 份。
 - SQLite（WAL 模式）+ 单机线程面向教学演示；生产部署换 PostgreSQL + gunicorn +
-  独立 worker 角色（`docker compose up` 即得该形态，见第十五节）。
+  独立 worker 角色（`docker compose up` 即得该形态，见第十五节）。多 web 副本时请同时
+  配置 Redis 缓存（`OBS_CACHE_URL`）、可信反代头与 HTTPS 开关；完整清单见
+  [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+- `/api/health/` 只表示进程存活；依赖数据库的流量摘除与编排健康检查请使用
+  `/api/ready/`（数据库不可用时返回 503）。
 - 静态诊断规则为保守检测，报告中的"疑似"结论需结合业务确认。
 - 上报接口（beacon / 日志 / 自定义指标）要求登录会话或接入令牌；beacon 依赖登录
   Cookie，收集匿名公网访客需自行增加轻量鉴权方案。

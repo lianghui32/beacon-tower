@@ -46,6 +46,16 @@ services:
       # HTTPS 反代下打开：Cookie 只走 HTTPS + HSTS（默认 0，纯本机 http 演示时别开）
       DJANGO_SECURE_COOKIES: "${DJANGO_SECURE_COOKIES:-0}"
       DJANGO_CSRF_TRUSTED_ORIGINS: "${DJANGO_CSRF_TRUSTED_ORIGINS:-}"
+      # 反代多层跳数与 HTTPS 协议头识别（仅可信反代后开启）
+      OBS_TRUSTED_PROXY_HOPS: "${OBS_TRUSTED_PROXY_HOPS:-1}"
+      OBS_TRUST_PROXY_SSL: "${OBS_TRUST_PROXY_SSL:-0}"
+      # 结构化日志：json 供 ELK/Loki 采集；默认 text
+      OBS_LOG_FORMAT: "${OBS_LOG_FORMAT:-text}"
+      OBS_LOG_LEVEL: "${OBS_LOG_LEVEL:-INFO}"
+      # 接入令牌平滑轮换：旧令牌在宽限期内仍有效
+      OBS_INGEST_TOKEN_PREVIOUS: "${OBS_INGEST_TOKEN_PREVIOUS:-}"
+      # 可选 Redis 分布式缓存（多 web 副本共享限速/登录锁定计数）：redis://redis:6379/0
+      OBS_CACHE_URL: "${OBS_CACHE_URL:-}"
     volumes:
       # 用 bind 卷而非命名卷：collectstatic 的产物要能被宿主机上的 nginx 直接读到，
       # 由反代伺服 /static/（DEBUG=0 时 Django 不伺服静态文件）
@@ -57,8 +67,9 @@ services:
       db:
         condition: service_healthy
     healthcheck:
+      # /api/ready/ 会检查数据库连通性；数据库不可用时容器被标记 unhealthy
       test: ["CMD", "python", "-c",
-             "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8014/api/health/', timeout=5)"]
+             "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8014/api/ready/', timeout=5)"]
       interval: 15s
       timeout: 5s
       retries: 5

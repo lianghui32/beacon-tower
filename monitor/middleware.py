@@ -23,13 +23,11 @@ from django.db import connection
 from django.http import Http404
 
 from . import buffer, geoip, tracing
+from .requestmeta import client_ip
 
 MON = settings.OBSERVABILITY
 SLOW_QUERY_MS = MON['SLOW_QUERY_MS']
 SKIP_PATHS = MON['SKIP_PATHS']
-# 只有确认部署在可信反向代理之后才设 OBS_TRUST_XFORWARDED_FOR=1，
-# 否则客户端可伪造 XFF 头污染 IP 统计与审计
-TRUST_XFF = __import__('os').environ.get('OBS_TRUST_XFORWARDED_FOR') == '1'
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +49,8 @@ def _sanitize_sql(sql):
 
 
 def _client_ip(request):
-    """取客户端 IP：默认只信 REMOTE_ADDR；仅在可信反代后开启 OBS_TRUST_XFORWARDED_FOR"""
-    if TRUST_XFF:
-        fwd = request.META.get('HTTP_X_FORWARDED_FOR')
-        if fwd:
-            return fwd.split(',')[0].strip()[:60]
-    return (request.META.get('REMOTE_ADDR') or '')[:60]
+    """取客户端 IP（与审计/限速共用 requestmeta.client_ip 口径）"""
+    return client_ip(request)
 
 
 def _status_for_exception(exc):

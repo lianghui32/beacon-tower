@@ -18,6 +18,7 @@ from .diagnoser import full_report, report_markdown
 from .metrics import prometheus_text_cached
 from .models import DashCard
 from .registry import catalog, series
+from .requestmeta import client_ip
 from .security import rate_limit, require_ingest
 
 
@@ -58,7 +59,7 @@ def _login_ip_locked(request):
     否则攻击者拿用户名就能把受害者（含知道正确密码的本人）锁在门外（DoS）。
     用户名维度在认证失败后由自定义逻辑拦截：错密码 429，正确密码始终放行。"""
     from django.core.cache import cache
-    ip = (request.META.get('REMOTE_ADDR') or 'unknown')[:40]
+    ip = client_ip(request, max_len=40) or 'unknown'
     ip_fails = cache.get(f'obs-login-fail:ip:{ip}', 0) or 0
     return ip_fails >= _LOGIN_FAIL_IP_LIMIT
 
@@ -74,7 +75,7 @@ def _username_locked(request):
 
 def _clear_login_counters(username, request):
     from django.core.cache import cache
-    ip = (request.META.get('REMOTE_ADDR') or 'unknown')[:40]
+    ip = client_ip(request, max_len=40) or 'unknown'
     cache.delete(f'obs-login-fail:u:{(username or "").strip().lower()[:40]}')
     cache.delete(f'obs-login-fail:ip:{ip}')
 
@@ -164,14 +165,44 @@ def api_overview(request):
 
 @require_GET
 def api_health(request):
-    """轻量健康检查端点：不查库、无业务逻辑，专供拨测/负载均衡探活。
+    """存活探针（liveness）：不查库、无业务逻辑，供拨测/负载均衡判断进程是否活着。
 
-    位于 /api/ 下，接入令牌或登录会话均可访问——
-    平台对自身的可用性拨测不再需要携带令牌访问页面路径。
+    公开端点，仅返回服务名与服务器时间，无敏感信息。
     """
     from django.utils import timezone as tz
     return JsonResponse({'ok': True, 'service': 'beacon-tower',
                          'time': tz.localtime(tz.now()).strftime('%Y-%m-%d %H:%M:%S')})
+
+
+@require_GET
+def api_ready(request):
+    """就绪探针（readiness）：检查关键依赖（数据库）是否可用。
+
+    - 200 {"ok": true, "checks": {"database": "ok"}}
+    - 503 {"ok": false, "checks": {"database": "error"}}
+
+    不返回异常详情，避免泄露内部拓扑；供容器编排/负载均衡摘除未就绪实例。
+    """
+    import logging
+
+    from django.db import connection
+    from django.utils import timezone as tz
+
+    checks = {}
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+            cursor.fetchone()
+        checks['database'] = 'ok'
+    except Exception:
+        logging.getLogger(__name__).exception('readiness 检查失败：数据库不可用')
+        checks['database'] = 'error'
+    ok = all(v == 'ok' for v in checks.values())
+    return JsonResponse(
+        {'ok': ok, 'service': 'beacon-tower', 'checks': checks,
+         'time': tz.localtime(tz.now()).strftime('%Y-%m-%d %H:%M:%S')},
+        status=200 if ok else 503,
+    )
 
 
 # ===================== 自定义大盘 =====================
@@ -277,11 +308,14 @@ def custom_metrics_ingest(request):
     {"name": "order_queue_length", "value": 37, "labels": {"queue": "refund"}}
     也接受数组批量上报（上限 200 条）。
     """
+    from django.core.exceptions import RequestDataTooBig
     from django.utils import timezone as tz
 
     from .models import CustomMetric
     try:
         payload = json.loads(request.body.decode('utf-8'))
+    except RequestDataTooBig:
+        return JsonResponse({'ok': False, 'error': 'payload too large'}, status=413)
     except (ValueError, UnicodeDecodeError):
         return JsonResponse({'ok': False, 'error': 'invalid json'}, status=400)
     items = payload if isinstance(payload, list) else [payload]

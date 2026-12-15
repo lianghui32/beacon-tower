@@ -1,0 +1,25 @@
+[run]
+source =
+    forum
+    monitor
+    hosts
+    loghub
+    rum
+    alerts
+    analytics
+    ops
+    cleaner
+    config
+omit =
+    */migrations/*
+    */tests.py
+    monitor/management/commands/init_data.py
+branch = false
+
+[report]
+skip_empty = True
+show_missing = True
+fail_under = 65
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:

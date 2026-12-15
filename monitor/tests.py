@@ -1,4 +1,4 @@
-"""
+﻿"""
 monitor/tests.py — 平台核心模块测试
 
 覆盖：W3C Trace Context 解析/绑定、SQL 脱敏、接入令牌鉴权边界、
@@ -741,3 +741,197 @@ class RateLimitTests(TestCase):
         # 不同 IP 独立计数
         resp = view(rf.get('/', REMOTE_ADDR='10.9.9.8'))
         self.assertEqual(resp.status_code, 200)
+
+class ClientIpResolutionTests(TestCase):
+    """客户端 IP 口径统一：默认只信 REMOTE_ADDR，可信代理后取 XFF 右起第 N 跳。"""
+
+    def test_default_ignores_spoofed_xff(self):
+        from monitor.requestmeta import client_ip
+        rf = RequestFactory()
+        req = rf.get('/', REMOTE_ADDR='10.0.0.1', HTTP_X_FORWARDED_FOR='203.0.113.9')
+        self.assertEqual(client_ip(req), '10.0.0.1')
+
+    @override_settings(OBSERVABILITY=_obs(TRUST_XFORWARDED_FOR=True, TRUSTED_PROXY_HOPS=1))
+    def test_trusted_proxy_uses_rightmost_hop(self):
+        from monitor.requestmeta import client_ip
+        rf = RequestFactory()
+        req = rf.get('/', REMOTE_ADDR='10.0.0.2',
+                     HTTP_X_FORWARDED_FOR='198.51.100.7, 203.0.113.9')
+        self.assertEqual(client_ip(req), '203.0.113.9')
+
+    @override_settings(OBSERVABILITY=_obs(TRUST_XFORWARDED_FOR=True, TRUSTED_PROXY_HOPS=2))
+    def test_multi_hop_proxy_configured_hops(self):
+        from monitor.requestmeta import client_ip
+        rf = RequestFactory()
+        req = rf.get('/', REMOTE_ADDR='10.0.0.2',
+                     HTTP_X_FORWARDED_FOR='198.51.100.7, 203.0.113.9')
+        self.assertEqual(client_ip(req), '198.51.100.7')
+
+    @override_settings(OBSERVABILITY=_obs(TRUST_XFORWARDED_FOR=True, TRUSTED_PROXY_HOPS=9))
+    def test_hops_beyond_chain_falls_back_to_leftmost(self):
+        from monitor.requestmeta import client_ip
+        rf = RequestFactory()
+        req = rf.get('/', REMOTE_ADDR='10.0.0.2',
+                     HTTP_X_FORWARDED_FOR=' 198.51.100.7 , 203.0.113.9 , ')
+        self.assertEqual(client_ip(req), '198.51.100.7')
+
+    @override_settings(OBSERVABILITY=_obs(TRUST_XFORWARDED_FOR=True, TRUSTED_PROXY_HOPS=1))
+    def test_empty_xff_falls_back_remote_addr(self):
+        from monitor.requestmeta import client_ip
+        rf = RequestFactory()
+        req = rf.get('/', REMOTE_ADDR='10.0.0.3', HTTP_X_FORWARDED_FOR=' , ')
+        self.assertEqual(client_ip(req), '10.0.0.3')
+
+    @override_settings(OBSERVABILITY=_obs(TRUST_XFORWARDED_FOR=True, TRUSTED_PROXY_HOPS=1))
+    def test_rate_limit_uses_unified_client_ip(self):
+        from django.core.cache import cache
+        from django.http import JsonResponse
+
+        from monitor.security import rate_limit
+        cache.clear()
+
+        def view(request):
+            return JsonResponse({'ok': True})
+
+        limited = rate_limit('ip-consistency-test', rate=1, per=60)(view)
+        rf = RequestFactory()
+        first = rf.get('/', REMOTE_ADDR='10.0.0.4',
+                       HTTP_X_FORWARDED_FOR='203.0.113.1, 198.51.100.1')
+        same = rf.get('/', REMOTE_ADDR='10.0.0.4',
+                      HTTP_X_FORWARDED_FOR='203.0.113.2, 198.51.100.1')
+        other = rf.get('/', REMOTE_ADDR='10.0.0.4',
+                       HTTP_X_FORWARDED_FOR='203.0.113.2, 198.51.100.2')
+        self.assertEqual(limited(first).status_code, 200)
+        self.assertEqual(limited(same).status_code, 429)
+        self.assertEqual(limited(other).status_code, 200)
+
+    @override_settings(OBSERVABILITY=_obs(TRUST_XFORWARDED_FOR=True, TRUSTED_PROXY_HOPS=1))
+    def test_audit_uses_same_client_ip(self):
+        from ops.audit import _client_ip, audit
+        from ops.models import AuditLog
+        rf = RequestFactory()
+        req = rf.get('/', REMOTE_ADDR='10.0.0.5',
+                     HTTP_X_FORWARDED_FOR='198.51.100.9, 203.0.113.9')
+        self.assertEqual(_client_ip(req), '203.0.113.9')
+        audit(req, '测试审计', 'target')
+        self.assertEqual(AuditLog.objects.order_by('-id').first().ip, '203.0.113.9')
+
+
+class TokenRotationTests(TestCase):
+    """接入令牌平滑轮换：当前令牌与上一个令牌同时有效，错误令牌拒绝。"""
+
+    def _post(self, token):
+        return self.client.post(
+            reverse('metrics_ingest'),
+            data=json.dumps({'name': 'rot', 'value': 1}),
+            content_type='application/json',
+            HTTP_X_OBS_TOKEN=token,
+        )
+
+    @override_settings(OBSERVABILITY=_obs(INGEST_TOKEN_PREVIOUS='previous-token-0123456789'))
+    def test_current_and_previous_tokens_accepted(self):
+        self.assertEqual(self._post(TOKEN).status_code, 200)
+        self.assertEqual(self._post('previous-token-0123456789').status_code, 200)
+        self.assertEqual(self._post('unrelated-token').status_code, 401)
+
+    @override_settings(OBSERVABILITY=_obs())
+    def test_no_previous_token_configured(self):
+        self.assertEqual(self._post(TOKEN).status_code, 200)
+
+    def test_non_ascii_token_is_rejected_without_500(self):
+        # compare_digest 对非 ASCII str 会抛 TypeError，必须按字节比较并稳定 401
+        from monitor.security import _token_ok
+        rf = RequestFactory()
+        req = rf.post('/api/ingest/metrics/', HTTP_X_OBS_TOKEN='中文令牌🚀')
+        self.assertFalse(_token_ok(req))
+        resp = self.client.get('/api/ingest/metrics/', {'token': '中文令牌🚀'})
+        self.assertEqual(resp.status_code, 401)
+
+
+class HealthReadinessTests(TestCase):
+    def test_health_is_public_liveness_probe(self):
+        resp = self.client.get('/api/health/')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['service'], 'beacon-tower')
+
+    def test_ready_checks_database_ok(self):
+        resp = self.client.get('/api/ready/')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['checks']['database'], 'ok')
+
+    def test_ready_returns_503_when_database_down(self):
+        from unittest import mock
+        broken = mock.MagicMock()
+        broken.cursor.side_effect = RuntimeError('db down')
+        with mock.patch('django.db.connection', broken):
+            with self.assertLogs('monitor.views', level='ERROR'):
+                resp = self.client.get('/api/ready/')
+        self.assertEqual(resp.status_code, 503)
+        data = resp.json()
+        self.assertFalse(data['ok'])
+        self.assertEqual(data['checks']['database'], 'error')
+        self.assertNotIn('db down', resp.content.decode('utf-8'))
+
+
+class JsonLogFormatterTests(TestCase):
+    def test_json_formatter_includes_trace_and_exception(self):
+        import logging
+        import sys
+
+        from monitor.logging_ext import JsonFormatter
+        formatter = JsonFormatter()
+        record = logging.LogRecord('monitor.test', logging.WARNING, __file__, 10,
+                                   'hello %s', ('世界',), None)
+        record.obs_trace_id = 'a' * 32
+        payload = json.loads(formatter.format(record))
+        self.assertEqual(payload['level'], 'WARNING')
+        self.assertEqual(payload['logger'], 'monitor.test')
+        self.assertEqual(payload['message'], 'hello 世界')
+        self.assertEqual(payload['trace_id'], 'a' * 32)
+        self.assertNotIn('exception', payload)
+
+        try:
+            raise ValueError('boom')
+        except ValueError:
+            exc_info = sys.exc_info()
+        err_record = logging.LogRecord('monitor.test', logging.ERROR, __file__, 11,
+                                       'failed', (), exc_info)
+        err_payload = json.loads(formatter.format(err_record))
+        self.assertIn('ValueError: boom', err_payload['exception'])
+        self.assertNotIn('trace_id', err_payload)
+
+
+class ObsDoctorTests(TestCase):
+    def test_doctor_json_report(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        out = StringIO()
+        call_command('obs_doctor', '--json', stdout=out)
+        data = json.loads(out.getvalue())
+        self.assertIn('ok', data)
+        self.assertEqual(set(data['summary']), {'ok', 'warn', 'fail'})
+        names = {c['name'] for c in data['checks']}
+        for expected in ('debug', 'secret_key', 'database', 'migrations', 'cache'):
+            self.assertIn(expected, names)
+        # 诊断/建号命令不得在 self-check 时顺手拉起采集/告警后台线程与指标缓冲
+        from django.conf import settings
+        self.assertIn('obs_doctor', settings.WORKER_START_EXCLUDE_CMDS)
+        self.assertIn('create_demo_account', settings.WORKER_START_EXCLUDE_CMDS)
+
+
+class IngestPayloadLimitTests(TestCase):
+    def setUp(self):
+        from django.conf import settings
+        self.client.defaults['HTTP_X_OBS_TOKEN'] = settings.OBSERVABILITY['INGEST_TOKEN']
+
+    @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=16)
+    def test_metrics_ingest_oversize_returns_413(self):
+        payload = json.dumps({'name': 'big', 'value': 1, 'labels': {'x': 'y' * 100}})
+        resp = self.client.post(reverse('metrics_ingest'), data=payload,
+                                content_type='application/json')
+        self.assertEqual(resp.status_code, 413)

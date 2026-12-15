@@ -18,6 +18,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get('OBS_DATA_DIR') or BASE_DIR)
 
 
+def _env_int(name, default, lo=None, hi=None):
+    """读取整型环境变量：非法值回落默认值，并按 lo/hi 钳制。"""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    if lo is not None:
+        value = max(lo, value)
+    if hi is not None:
+        value = min(hi, value)
+    return value
+
+
 def _ingest_token():
     """接入令牌：优先环境变量；否则首启自动生成并缓存到本地文件（勿提交）"""
     token = os.environ.get('OBS_INGEST_TOKEN')
@@ -64,16 +77,25 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
 
-# 生产环境（DEBUG=0）自动启用的安全加固
+# 基础安全响应头（任何环境都开启，无副作用）
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = 'DENY'
+SECURE_REFERRER_POLICY = 'same-origin'
+
+# 仅当确认运行在可信反向代理之后才设 OBS_TRUST_PROXY_SSL=1：
+# 让 request.is_secure() 识别 X-Forwarded-Proto，供 HTTPS 反代下的 CSRF/跳转判断使用
+if os.environ.get('OBS_TRUST_PROXY_SSL') == '1':
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# 生产环境（DEBUG=0 / HTTPS 反代）额外加固
 if not DEBUG:
-    SECURE_CONTENT_TYPE_NOSNIFF = True
-    X_FRAME_OPTIONS = 'DENY'
     # 反代/HTTPS 场景可再打开：SESSION_COOKIE_SECURE / CSRF_COOKIE_SECURE / SECURE_SSL_REDIRECT
     if os.environ.get('DJANGO_SECURE_COOKIES', '0') == '1':
         SESSION_COOKIE_SECURE = True
         CSRF_COOKIE_SECURE = True
         SECURE_HSTS_SECONDS = 31536000
         SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+        SECURE_HSTS_PRELOAD = True
 
 # ---------------- 登录认证（自用系统：整站需要登录） ----------------
 LOGIN_URL = '/accounts/login/'
@@ -173,6 +195,30 @@ else:
         }
     }
 
+# ---------------- 缓存 / 分布式限速 ----------------
+# 默认进程内缓存（单进程/开发零配置）。多进程或多副本 web 部署时，
+# 令 OBS_CACHE_URL / OBS_REDIS_URL=redis://[:password@]host:6379/0 切到 Redis，
+# 让接口限速与登录防爆破计数跨进程共享（需安装 requirements-prod.txt 中的 redis）。
+_cache_url = os.environ.get('OBS_CACHE_URL') or os.environ.get('OBS_REDIS_URL') or ''
+if _cache_url:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': _cache_url,
+            'TIMEOUT': 600,
+            'KEY_PREFIX': 'beacon',
+            'OPTIONS': {'socket_connect_timeout': 2, 'socket_timeout': 2},
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'beacon-tower',
+            'TIMEOUT': 600,
+        }
+    }
+
 # ---------------- 国际化 ----------------
 LANGUAGE_CODE = 'zh-hans'
 TIME_ZONE = 'Asia/Shanghai'
@@ -187,7 +233,14 @@ STATIC_ROOT = Path(os.environ.get('OBS_STATIC_ROOT') or (BASE_DIR / 'staticfiles
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # ---------------- 日志 ----------------
-# 控制台日志带 [trace=...] 后缀：请求上下文中的日志可凭 trace_id 到 APM 查调用链
+# 控制台日志带 [trace=...] 后缀：请求上下文中的日志可凭 trace_id 到 APM 查调用链；
+# OBS_LOG_FORMAT=json 输出单行 JSON（供 ELK/Loki 等日志管道采集），OBS_LOG_LEVEL 调级别。
+_LOG_FORMAT = (os.environ.get('OBS_LOG_FORMAT') or 'text').strip().lower()
+if _LOG_FORMAT not in ('text', 'json'):
+    _LOG_FORMAT = 'text'
+_LOG_LEVEL = (os.environ.get('OBS_LOG_LEVEL') or 'INFO').strip().upper()
+if _LOG_LEVEL not in ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'):
+    _LOG_LEVEL = 'INFO'
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -199,15 +252,18 @@ LOGGING = {
             '()': 'monitor.tracing.TraceFormatter',
             'format': '%(levelname)s %(name)s %(message)s',
         },
+        'json': {
+            '()': 'monitor.logging_ext.JsonFormatter',
+        },
     },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
             'filters': ['trace'],
-            'formatter': 'obs',
+            'formatter': 'json' if _LOG_FORMAT == 'json' else 'obs',
         },
     },
-    'root': {'handlers': ['console'], 'level': 'INFO'},
+    'root': {'handlers': ['console'], 'level': _LOG_LEVEL},
 }
 
 # ---------------- 可观测平台配置 ----------------
@@ -230,8 +286,15 @@ OBSERVABILITY = {
     # 所有上报端点（主机 Agent / 日志 / 自定义指标 / RUM beacon / /metrics）均要求
     # "已登录会话" 或 "携带令牌"（X-OBS-Token 头 / Bearer / ?token=）二者其一。
     'INGEST_TOKEN': _ingest_token(),
+    # 令牌平滑轮换：旧令牌在 OBS_INGEST_TOKEN_PREVIOUS 中继续有效，待全部 Agent 升级后撤下
+    'INGEST_TOKEN_PREVIOUS': os.environ.get('OBS_INGEST_TOKEN_PREVIOUS') or '',
     # 是否在本机运行 psutil 采集线程（平台所在机器默认开启）
     'LOCAL_COLLECTOR': os.environ.get('OBS_LOCAL_COLLECTOR', '1') != '0',
+    # 可信反向代理：仅当部署在 nginx/Caddy/Cloudflare 之后才开，
+    # 否则客户端可伪造 X-Forwarded-For 污染审计、限速、登录锁定与地域统计。
+    # TRUSTED_PROXY_HOPS：可信代理层数，从 XFF 右往左取第 N 跳（默认 1）。
+    'TRUST_XFORWARDED_FOR': os.environ.get('OBS_TRUST_XFORWARDED_FOR') == '1',
+    'TRUSTED_PROXY_HOPS': _env_int('OBS_TRUSTED_PROXY_HOPS', 1, lo=1, hi=10),
     # 登录页是否直接展示只读演示账号密码（对外演示用）。
     # 默认跟随 DEBUG；生产部署要公开演示入口时显式设 OBS_SHOW_DEMO_ACCOUNT=1，
     # 前提是那个账号确实只读（演示组的写操作在 security.py 里一律 403）。
@@ -255,6 +318,7 @@ MONITORING = OBSERVABILITY
 WORKER_START_EXCLUDE_CMDS = {
     'migrate', 'makemigrations', 'collectstatic', 'shell', 'test',
     'init_data', 'run_benchmark', 'check', 'createsuperuser', 'inspectdb',
+    'obs_doctor', 'create_demo_account',
 }
 
 # 管理命令与测试进程里请求指标走同步写库：这些场景必须"写完立刻读得到"，

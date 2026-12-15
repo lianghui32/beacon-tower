@@ -179,9 +179,13 @@ def api_ingest_host(request):
     import json
     import math
 
+    from django.core.exceptions import RequestDataTooBig
+
     from .models import HostMetric
     try:
         payload = json.loads(request.body.decode('utf-8'))
+    except RequestDataTooBig:
+        return JsonResponse({'ok': False, 'error': 'payload too large'}, status=413)
     except (ValueError, UnicodeDecodeError):
         return JsonResponse({'ok': False, 'error': 'invalid json'}, status=400)
     if not isinstance(payload, dict) or not payload.get('hostname'):

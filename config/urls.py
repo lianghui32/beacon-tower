@@ -30,8 +30,9 @@ urlpatterns = [
     # 上报 OpenAPI（自定义指标 / 远程主机 Agent）
     path('api/ingest/metrics/', monitor_views.custom_metrics_ingest, name='metrics_ingest'),
     path('api/ingest/host/', hosts_views.api_ingest_host, name='host_ingest'),
-    # 健康检查探活端点（公开：供拨测/负载均衡，仅返回 ok + 时间）
+    # 健康检查：/api/health/ 存活探针（不查库）；/api/ready/ 就绪探针（检查数据库）
     path('api/health/', monitor_views.api_health, name='health'),
+    path('api/ready/', monitor_views.api_ready, name='ready'),
     # 各观测域
     path('hosts/', include('hosts.urls')),
     path('rum/', include('rum.urls')),

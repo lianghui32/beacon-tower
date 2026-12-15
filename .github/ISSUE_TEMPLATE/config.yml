@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔐 私下报告安全问题
+    url: https://github.com/lianghui32/beacon-tower/security/advisories/new
+    about: 请勿公开披露未修复漏洞；详细流程见 SECURITY.md。
+  - name: 💬 使用与部署问题
+    url: https://github.com/lianghui32/beacon-tower/discussions
+    about: 部署配置、接入方式与设计讨论。

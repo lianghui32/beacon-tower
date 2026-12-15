@@ -1,8 +1,8 @@
 # 生产依赖（Docker 镜像 / PostgreSQL 部署用；本地演示用 requirements.txt 即可）
-Django>=5.2,<5.3
-psutil>=5.9,<8
-cryptography>=42.0
-gunicorn>=22.0,<27      # WSGI 服务器（多 worker 多线程）
-psycopg[binary]>=3.1,<4 # PostgreSQL 驱动（OBS_DATABASE_URL 启用）
-faker>=20.0,<41         # init_data 演示数据（可选）
-redis>=5.0,<8           # 设置 OBS_CACHE_URL 后启用 Redis 缓存（多进程限速/登录锁定共享）
+Django>=6.1.4,<6.2
+psutil>=7.2.2,<8
+cryptography>=51.0.1
+gunicorn>=27.0.1,<28      # WSGI 服务器（多 worker 多线程）
+psycopg[binary]>=3.3.10,<4 # PostgreSQL 驱动（OBS_DATABASE_URL 启用）
+faker>=40.69.0,<41         # init_data 演示数据（可选）
+redis>=8.2.0,<9           # 设置 OBS_CACHE_URL 后启用 Redis 缓存（多进程限速/登录锁定共享）

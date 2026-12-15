@@ -1,6 +1,6 @@
 # 烽火台 Beacon Tower · 全栈可观测运维监控平台 · 生产镜像
 # 构建镜像不含密钥：SECRET_KEY / 接入令牌 / 数据库连接全部运行时注入
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 LABEL org.opencontainers.image.title="Beacon Tower" \
       org.opencontainers.image.description="Self-hosted full-stack observability platform (APM/RUM/logs/alerts/analytics)" \

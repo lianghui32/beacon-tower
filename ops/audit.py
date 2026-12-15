@@ -8,7 +8,7 @@ from django.contrib.auth.signals import (
 )
 from django.dispatch import receiver
 
-from monitor.middleware import TRUST_XFF
+from monitor.requestmeta import client_ip
 
 from .models import AuditLog
 
@@ -16,15 +16,9 @@ logger = logging.getLogger(__name__)
 
 
 def _client_ip(request):
-    """审计 IP：默认只信 REMOTE_ADDR（审计日志必须可信，XFF 可被客户端伪造）；
-    确认部署在可信反代后（OBS_TRUST_XFORWARDED_FOR=1）才解析 XFF"""
-    if request is None:
-        return ''
-    if TRUST_XFF:
-        fwd = request.META.get('HTTP_X_FORWARDED_FOR')
-        if fwd:
-            return fwd.split(',')[-1].strip()[:60]  # 取最后一跳（最接近服务器的代理写入）
-    return (request.META.get('REMOTE_ADDR') or '')[:60]
+    """审计 IP：与 APM/限速/登录锁定共用统一解析口径（默认 REMOTE_ADDR；
+    仅可信反代后取 XFF，从右往左第 OBS_TRUSTED_PROXY_HOPS 跳）"""
+    return client_ip(request)
 
 
 def audit(request, action, target='', detail=''):

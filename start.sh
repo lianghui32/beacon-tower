@@ -116,7 +116,7 @@ docker_deploy() {
   say "等待健康检查（最多 60 秒）..."
   ok=0
   for _ in $(seq 1 30); do
-    if curl -fsS "http://127.0.0.1:$PORT/api/health/" >/dev/null 2>&1; then
+    if curl -fsS "http://127.0.0.1:$PORT/api/ready/" >/dev/null 2>&1; then
       ok=1
       break
     fi
